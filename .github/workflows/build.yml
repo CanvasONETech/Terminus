@@ -8,7 +8,6 @@ on:
     branches: [main]
 
 env:
-  # Change these three lines if you want the core Terminus.app instead of Demo
   PROJECT_PATH: demo/Demo.xcodeproj
   SCHEME: Demo
   CONFIGURATION: Release
@@ -18,8 +17,7 @@ env:
 
 jobs:
   build:
-    runs-on: xcode-27          # arm64, Xcode 27.x, iOS 27 SDK
-    # runs-on: xcode-27-xlarge  # optional larger runner
+    runs-on: xcode-27
 
     steps:
       - name: Checkout
@@ -27,7 +25,6 @@ jobs:
 
       - name: Select Xcode
         run: |
-          # Prefer 27.2 (matches project tooling); fall back to default on the image
           if [ -d /Applications/Xcode_27.2.app ]; then
             sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer
           elif [ -d /Applications/Xcode_27.1.app ]; then
@@ -37,10 +34,9 @@ jobs:
           xcodebuild -showsdks | grep -i iphoneos || true
 
       - name: Show project info
-        run: |
-          xcodebuild -list -project "$PROJECT_PATH"
+        run: xcodebuild -list -project "$PROJECT_PATH"
 
-      - name: Create shared scheme (repo has none)
+      - name: Create shared scheme
         run: |
           SCHEME_DIR="$(dirname "$PROJECT_PATH")/$(basename "$PROJECT_PATH")/xcshareddata/xcschemes"
           mkdir -p "$SCHEME_DIR"
@@ -77,17 +73,19 @@ jobs:
           EOF
 
       - name: Install signing material (optional)
-        if: ${{ secrets.BUILD_CERTIFICATE_BASE64 != '' }}
         env:
           BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
           P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
           BUILD_PROVISION_PROFILE_BASE64: ${{ secrets.BUILD_PROVISION_PROFILE_BASE64 }}
-          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD || 'temporary-keychain-pass' }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
         run: |
-          # Bail out cleanly if the other required secrets are missing
-          if [ -z "$P12_PASSWORD" ] || [ -z "$BUILD_PROVISION_PROFILE_BASE64" ]; then
-            echo "Signing secrets incomplete — skipping certificate install"
+          if [ -z "$BUILD_CERTIFICATE_BASE64" ] || [ -z "$P12_PASSWORD" ] || [ -z "$BUILD_PROVISION_PROFILE_BASE64" ]; then
+            echo "Signing secrets not provided — skipping certificate install"
             exit 0
+          fi
+
+          if [ -z "$KEYCHAIN_PASSWORD" ]; then
+            KEYCHAIN_PASSWORD="temporary-keychain-pass"
           fi
 
           CERTIFICATE_PATH=$RUNNER_TEMP/build_certificate.p12
@@ -112,14 +110,12 @@ jobs:
           DEVELOPMENT_TEAM: ${{ secrets.DEVELOPMENT_TEAM }}
         run: |
           mkdir -p build
-          EXTRA_FLAGS=()
+
+          EXTRA_ARGS=(-destination "generic/platform=iOS")
           if [ -n "$DEVELOPMENT_TEAM" ]; then
-            EXTRA_FLAGS+=(-destination 'generic/platform=iOS' DEVELOPMENT_TEAM="$DEVELOPMENT_TEAM")
-          else
-            EXTRA_FLAGS+=(-destination 'generic/platform=iOS')
+            EXTRA_ARGS+=(DEVELOPMENT_TEAM="$DEVELOPMENT_TEAM")
           fi
 
-          set -o pipefail
           xcodebuild archive \
             -project "$PROJECT_PATH" \
             -scheme "$SCHEME" \
@@ -127,26 +123,13 @@ jobs:
             -archivePath "$ARCHIVE_PATH" \
             -allowProvisioningUpdates \
             CODE_SIGN_STYLE=Automatic \
-            "${EXTRA_FLAGS[@]}" \
-            | xcpretty || true
-
-          # Fallback without xcpretty if the archive was not produced
-          if [ ! -d "$ARCHIVE_PATH" ]; then
-            xcodebuild archive \
-              -project "$PROJECT_PATH" \
-              -scheme "$SCHEME" \
-              -configuration "$CONFIGURATION" \
-              -archivePath "$ARCHIVE_PATH" \
-              -allowProvisioningUpdates \
-              CODE_SIGN_STYLE=Automatic \
-              "${EXTRA_FLAGS[@]}"
-          fi
+            "${EXTRA_ARGS[@]}"
 
       - name: Export IPA
         run: |
           mkdir -p "$EXPORT_PATH"
 
-          cat > build/ExportOptions.plist << EOF
+          cat > build/ExportOptions.plist << 'EOF'
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
@@ -171,7 +154,6 @@ jobs:
             -exportOptionsPlist build/ExportOptions.plist \
             -allowProvisioningUpdates
 
-          # Rename for clarity
           if [ -f "$EXPORT_PATH/Demo.ipa" ]; then
             cp "$EXPORT_PATH/Demo.ipa" "build/$IPA_NAME"
           else
@@ -188,7 +170,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Upload xcarchive (optional debug)
+      - name: Upload xcarchive (debug)
         if: always()
         uses: actions/upload-artifact@v4
         with:
